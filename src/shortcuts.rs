@@ -370,9 +370,12 @@ pub enum Command {
     ResizeTo(Axis, i32),
     Balance,
     Retile,
+    /// Pause tiling, restoring every window, or resume it: the menu's Pause/Resume Tiling item.
+    /// Its chord alone stays registered while tiling is paused.
+    TogglePause,
 }
 
-pub const COMMAND_USAGE: &str = "switch WORKSPACE|switch next|prev|move WORKSPACE [--follow]|move next|prev [--follow]|move-tab WORKSPACE [--follow]|back-and-forth|move-workspace [next|prev|DISPLAY]|focus DIR|focus next|focus prev|focus recent|move-direction DIR|layout|fullscreen|float|pin|resize shrink|resize grow|resize width|height POINTS|balance|retile|none";
+pub const COMMAND_USAGE: &str = "switch WORKSPACE|switch next|prev|move WORKSPACE [--follow]|move next|prev [--follow]|move-tab WORKSPACE [--follow]|back-and-forth|move-workspace [next|prev|DISPLAY]|focus DIR|focus next|focus prev|focus recent|move-direction DIR|layout|fullscreen|float|pin|resize shrink|resize grow|resize width|height POINTS|balance|retile|toggle-pause|none";
 
 /// `[shortcuts]` as written.
 #[derive(Deserialize)]
@@ -607,6 +610,7 @@ pub fn parse_command(source: &str) -> Result<Option<Command>, String> {
         }
         ["balance"] => Command::Balance,
         ["retile"] => Command::Retile,
+        ["toggle-pause"] => Command::TogglePause,
         _ => {
             return Err(format!(
                 "unknown command {trimmed:?}; expected {COMMAND_USAGE}"
@@ -684,6 +688,7 @@ impl Command {
             }
             Self::Balance => "balance layout".into(),
             Self::Retile => "retile".into(),
+            Self::TogglePause => "pause or resume tiling".into(),
         }
     }
 }
@@ -797,6 +802,7 @@ mod tests {
             ("float", Some(Command::Float)),
             ("pin", Some(Command::Pin)),
             ("balance", Some(Command::Balance)),
+            ("toggle-pause", Some(Command::TogglePause)),
             (
                 "resize width 1200",
                 Some(Command::ResizeTo(Axis::Horizontal, 1200)),
@@ -828,9 +834,29 @@ mod tests {
             "resize width -5",
             "resize width 99999",
             "balance now",
+            "toggle-pause now",
+            "pause",
         ] {
             assert!(parse_command(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn toggle_pause_binds_its_chord_and_has_no_built_in_one() {
+        let raw: RawShortcuts = toml::from_str(
+            r#"
+            [bindings]
+            "ctrl+alt+cmd+f" = "toggle-pause"
+            "#,
+        )
+        .unwrap();
+        let shortcuts = raw.parse().unwrap();
+        let chord = parse_chord("ctrl+alt+cmd+f").unwrap();
+        assert_eq!(shortcuts.binding(chord), Some(Some(&Command::TogglePause)));
+        assert_eq!(parse_chord(&chord.source()).unwrap(), chord);
+        assert_eq!(Command::TogglePause.description(), "pause or resume tiling");
+        assert_eq!(built_in_action_default("toggle-pause"), None);
+        assert!(!is_built_in_chord(chord, Modifiers::OPTION, &[]));
     }
 
     #[test]

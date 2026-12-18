@@ -90,6 +90,10 @@ Every shortcut can be rebound in Settings › Shortcuts (`⌘,`) or `[shortcuts]
 macOS's "Swipe between full-screen applications" to the other finger count or off so both do not
 fire together.
 
+`Pause or resume tiling` (`toggle-pause`) has no default chord: bind one in Settings › Shortcuts or
+`[shortcuts.bindings]` to pause and resume from the keyboard. It is the one shortcut still
+registered while tiling is paused.
+
 By default, workspaces `1`–`5` live on the main display and `6`–`10` on the secondary display (or
 set `per_display_workspaces = true` for independent `1`–`10` per display). New windows split in
 Dwindle or Columns order, small utilities such as Calculator and Stickies float automatically, and

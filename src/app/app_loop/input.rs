@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::{
+    hotkeys::HotkeyAction,
     input_supervisor::{Healed, InputPort, InputSupervisor, Pressed, Upkeep},
     journal::{JournalEvent, JournalLine},
     keyboard_layout::{LayoutFingerprint, LayoutSnapshot},
@@ -106,7 +107,22 @@ impl MainThreadAgent {
         let Pressed { run, overlay } = self.input.hotkey(Instant::now(), id, self.automatic);
         self.window_overlay_changed(overlay);
         if let Some(action) = run {
-            self.queue_worker_input(QueuedInput::Action(action));
+            self.run_hotkey(action);
+        }
+    }
+
+    /// Runs a delivered shortcut. `toggle-pause` takes the menu's Pause/Resume Tiling path, so
+    /// a resume waits out a restore as the menu's does. It is queued behind presses already
+    /// delivered, which still read the registration that delivered them.
+    pub(super) fn run_hotkey(&mut self, action: HotkeyAction) {
+        match action {
+            HotkeyAction::Worker(action) => self.queue_worker_input(QueuedInput::Action(action)),
+            HotkeyAction::TogglePause => {
+                drop(
+                    self.actions_sender
+                        .send(Action::Ui(UiAction::ToggleAutomatic)),
+                );
+            }
         }
     }
 
@@ -149,8 +165,9 @@ impl MainThreadAgent {
         }
     }
 
-    /// Unregisters the hotkeys as tiling stops. A table saved during a hold is adopted for the
-    /// next start, so its rejection no longer stands.
+    /// Unregisters the hotkeys as tiling stops, keeping `toggle-pause`'s so it can resume tiling
+    /// (an exit refuses it like any hotkey). A table saved during a hold is adopted for the next
+    /// start, so its rejection no longer stands.
     pub(super) fn release_hotkeys(&mut self) {
         if self.input.stop() && self.is_shortcuts_not_applied_error() {
             self.last_error = None;

@@ -146,6 +146,7 @@ monitor = "main"
 # "alt+shift+ctrl+right" = "focus right"
 # "alt+shift+b" = "balance"
 # "ctrl+alt+w" = "resize width 1200"
+# "ctrl+alt+cmd+p" = "toggle-pause"   # the one binding still registered while paused
 
 # Labs are experimental features, each off by default. scratchpad = true adds an
 # i3/sway-style Scratchpad: Option+Shift+\ hides the focused window in it and

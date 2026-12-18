@@ -179,14 +179,14 @@ fn a_delivered_hotkey_runs_at_once_in_either_order_with_the_tap() {
     // itself, which the agent drains on the run loop's fast-path wake rather than a later tick.
     assert_eq!(input.key(start, option_chord(KEY_1, OPTION_KEY)), None);
     let pressed = input.hotkey(at(start, 3), id, true);
-    assert_eq!(pressed.run, Some(workspace(1)));
+    assert_eq!(pressed.run, Some(HotkeyAction::Worker(workspace(1))));
     assert!(input.port().logged("hotkey: switch workspace 1"));
     assert_eq!(input.heal(at(start, 2_000)), None);
 
     // Carbon first, then the tap.
     assert_eq!(
         input.hotkey(at(start, 3_000), id, true).run,
-        Some(workspace(1))
+        Some(HotkeyAction::Worker(workspace(1)))
     );
     input.key(at(start, 3_004), option_chord(KEY_1, OPTION_KEY));
     assert_eq!(input.heal(at(start, 5_000)), None);
@@ -393,7 +393,7 @@ fn a_recording_holds_the_hotkeys_and_resumes_with_the_table_saved_meanwhile() {
     let balance = id_for(&input, 0x0b, CONTROL_KEY | OPTION_KEY);
     assert_eq!(
         input.hotkey(at(start, 40), balance, true).run,
-        Some(WorkerAction::Balance)
+        Some(HotkeyAction::Worker(WorkerAction::Balance))
     );
 }
 
@@ -614,4 +614,112 @@ fn the_overlay_chord_shows_when_held_alone_and_hides_on_a_hotkey() {
     input.port_mut().modifiers = Modifiers::OPTION.with_shift();
     assert_eq!(input.tick(at(start, 400), false), None);
     assert_eq!(input.tick(at(start, 1_000), false), None);
+}
+
+/// Key codes of `b` and `v` in [`test_layout`].
+const KEY_B: u32 = 0x0b;
+const KEY_V: u32 = 0x09;
+const HYPER: u32 = CONTROL_KEY | OPTION_KEY | COMMAND_KEY;
+
+fn toggle_pause_on(chord: &str) -> Shortcuts {
+    parse(&format!(
+        "[shortcuts.bindings]\n\"{chord}\" = \"toggle-pause\""
+    ))
+}
+
+#[test]
+fn pausing_keeps_only_toggle_pause_registered_and_it_resumes() {
+    let start = Instant::now();
+    let mut input = started(toggle_pause_on("ctrl+alt+cmd+b"));
+    let toggle = id_for(&input, KEY_B, HYPER);
+    assert_eq!(
+        input.hotkey(start, toggle, true).run,
+        Some(HotkeyAction::TogglePause)
+    );
+
+    // Paused: every other shortcut is released, and toggle-pause registers on its own.
+    assert!(!input.stop());
+    assert_eq!(input.state(), InputState::Standby);
+    assert!(
+        !input.has_shortcuts(),
+        "tiling's shortcuts are not registered"
+    );
+    assert_eq!(input.port().registrations, 2);
+    let table = input.table().unwrap();
+    assert_eq!(table.len(), 1);
+    assert_eq!(table.id_for(KEY_1, OPTION_KEY), None);
+    let toggle = id_for(&input, KEY_B, HYPER);
+    assert_eq!(
+        input.hotkey(at(start, 20), toggle, false).run,
+        Some(HotkeyAction::TogglePause),
+        "toggle-pause runs while tiling is paused"
+    );
+    assert!(input.port().logged("hotkey: pause or resume tiling"));
+
+    // Resuming registers every shortcut again in its place.
+    input.start().unwrap();
+    assert_eq!(input.state(), InputState::Normal);
+    assert_eq!(input.port().registrations, 3);
+    let switch = id_for(&input, KEY_1, OPTION_KEY);
+    assert_eq!(
+        input.hotkey(at(start, 30), switch, true).run,
+        Some(HotkeyAction::Worker(workspace(1)))
+    );
+    id_for(&input, KEY_B, HYPER);
+}
+
+#[test]
+fn without_toggle_pause_pausing_registers_nothing() {
+    let mut input = started(Shortcuts::default());
+    assert!(!input.stop());
+    assert_eq!(input.state(), InputState::Off);
+    assert_eq!(input.port().registrations, 1);
+}
+
+#[test]
+fn a_toggle_press_is_never_replayed_and_secure_input_is_quiet_on_standby() {
+    let start = Instant::now();
+    let mut input = started(toggle_pause_on("alt+b"));
+    // The tap's report of a toggle-pause press can reach the table it swapped in.
+    input.key(start, option_chord(KEY_B, OPTION_KEY));
+    assert_eq!(input.heal(at(start, 1_000)), None);
+    assert_eq!(input.port().registrations, 1);
+
+    input.stop();
+    input.port_mut().secure_input = true;
+    input.tick(at(start, 2_000), false);
+    input.tick(at(start, 4_000), false);
+    assert_eq!(input.state(), InputState::Standby);
+    assert!(input.port().logged("secure input: held by"));
+    assert!(input.port().menu.is_empty(), "{:?}", input.port().menu);
+}
+
+#[test]
+fn on_standby_a_recording_releases_toggle_pause_and_a_saved_table_moves_it() {
+    let start = Instant::now();
+    let mut input = started(toggle_pause_on("ctrl+alt+cmd+b"));
+    input.stop();
+    let old = id_for(&input, KEY_B, HYPER);
+
+    // Settings records a chord: toggle-pause lets go of the keyboard too.
+    assert_eq!(input.hold(start, true, false), Upkeep::Kept);
+    assert_eq!(input.state(), InputState::Held(HoldReason::Recording));
+    assert_eq!(input.hotkey(at(start, 10), old, false).run, None);
+    let moved = toggle_pause_on("ctrl+alt+cmd+v");
+    assert_eq!(input.set_shortcuts(moved.clone()), Upkeep::Kept);
+    // The hold ends: only toggle-pause comes back, on its new chord.
+    assert_eq!(input.hold(at(start, 20), false, false), Upkeep::Applied);
+    assert_eq!(input.state(), InputState::Standby);
+    assert_eq!(input.shortcuts(), &moved);
+    assert_eq!(input.table().unwrap().len(), 1);
+    assert_eq!(input.table().unwrap().id_for(KEY_B, HYPER), None);
+    id_for(&input, KEY_V, HYPER);
+
+    // A table saved while paused without toggle-pause releases it, and one with it binds it.
+    assert_eq!(input.set_shortcuts(Shortcuts::default()), Upkeep::Applied);
+    assert_eq!(input.state(), InputState::Off);
+    assert_eq!(input.set_shortcuts(moved), Upkeep::Applied);
+    assert_eq!(input.state(), InputState::Standby);
+    input.start().unwrap();
+    assert_eq!(input.state(), InputState::Normal);
 }

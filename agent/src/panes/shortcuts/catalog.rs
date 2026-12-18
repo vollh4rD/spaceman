@@ -128,6 +128,8 @@ pub const LAYOUT_ACTIONS: &[Action] = &[
     action("fullscreen", "Fullscreen layout", "fullscreen"),
     action("balance", "Balance layout", "balance"),
     action("retile", "Retile", "retile"),
+    // Unbound by default; the one shortcut still registered while tiling is paused.
+    action("toggle-pause", "Pause or resume tiling", "toggle-pause"),
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Action> {
@@ -396,6 +398,20 @@ mod tests {
         assert_eq!(action.chords(&bound, &[]), [chord("ctrl+alt+r")]);
         assert_eq!(
             occupant(&bound, &[], chord("ctrl+alt+r")),
+            Some(Occupant::Action(action))
+        );
+    }
+
+    #[test]
+    fn the_pause_action_starts_unbound_and_names_its_binding() {
+        let action = find("toggle-pause").unwrap();
+        assert_eq!(action.parsed(), Some(Command::TogglePause));
+        assert_eq!(action.default, None);
+        assert!(action.chords(&Shortcuts::default(), &[]).is_empty());
+        let bound = parse("\"ctrl+alt+cmd+f\" = \"toggle-pause\"");
+        assert_eq!(action.chords(&bound, &[]), [chord("ctrl+alt+cmd+f")]);
+        assert_eq!(
+            occupant(&bound, &[], chord("ctrl+alt+cmd+f")),
             Some(Occupant::Action(action))
         );
     }

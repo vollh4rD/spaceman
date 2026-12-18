@@ -3,8 +3,8 @@
 
 #[cfg(test)]
 use super::HotkeyPlan;
-use super::{Registration, pauses_under_secure_input};
-use crate::{app::WorkerAction, keyboard_layout::LayoutFingerprint};
+use super::{HotkeyAction, Registration, pauses_under_secure_input};
+use crate::keyboard_layout::LayoutFingerprint;
 
 #[derive(Debug)]
 pub(crate) struct HotkeyTable {
@@ -67,7 +67,7 @@ impl HotkeyTable {
     }
 
     /// The action and description of the hotkey Carbon delivered as `id`.
-    pub(crate) fn binding(&self, id: u32) -> Option<(&WorkerAction, &str)> {
+    pub(crate) fn binding(&self, id: u32) -> Option<(&HotkeyAction, &str)> {
         let registration = self.bindings.get(usize::try_from(id).ok()?)?;
         Some((&registration.action, &registration.description))
     }

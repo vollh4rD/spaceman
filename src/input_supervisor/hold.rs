@@ -105,6 +105,19 @@ impl<P: InputPort> InputSupervisor<P> {
         };
         self.keys = Keys::Off;
         self.port.log("hotkeys: resumed".to_owned());
+        if self.standby {
+            // Tiling is paused: only `toggle-pause` comes back, with any table saved meanwhile.
+            let adopted = pending.is_some();
+            if let Some(next) = pending {
+                self.shortcuts = next;
+            }
+            self.register_standby();
+            return if adopted {
+                Upkeep::Applied
+            } else {
+                Upkeep::Kept
+            };
+        }
         if let Some(next) = pending {
             return self.replace_table(next);
         }
@@ -123,7 +136,8 @@ impl<P: InputPort> InputSupervisor<P> {
     pub(crate) fn set_shortcuts(&mut self, next: Shortcuts) -> Upkeep {
         // Option-click is a separate event tap, not a hotkey: it applies whatever happens here.
         self.shortcuts.option_click_keep_visible = next.option_click_keep_visible;
-        let registered = matches!(self.keys, Keys::Live(_));
+        // On standby only `toggle-pause` is registered: the table waits for tiling to start.
+        let registered = matches!(self.keys, Keys::Live(_)) && !self.standby;
         let held = matches!(self.keys, Keys::Held { .. });
         match shortcut_change(&self.shortcuts, &next, registered, held) {
             ShortcutChange::Same => Upkeep::Applied,
@@ -131,6 +145,9 @@ impl<P: InputPort> InputSupervisor<P> {
                 self.port
                     .log("hotkeys: shortcuts changed; they register when tiling starts".to_owned());
                 self.shortcuts = next;
+                if self.standby {
+                    self.register_standby();
+                }
                 Upkeep::Applied
             }
             ShortcutChange::Defer => {

@@ -102,6 +102,25 @@ fn taking_a_chord_that_holds_none_replaces_it_whatever_its_spelling() {
 }
 
 #[test]
+fn recording_toggle_pause_writes_a_binding_spaceman_reads_back() {
+    let mut doc = Doc::parse("version = 1\n");
+    doc.set_shortcut("toggle-pause", None, Some(chord("ctrl+alt+cmd+f")));
+    let mut doc = saved(&doc);
+    assert!(
+        doc.source()
+            .contains(r#""ctrl+alt+cmd+f" = "toggle-pause""#),
+        "{}",
+        doc.source()
+    );
+    assert_eq!(
+        bound(&doc, "ctrl+alt+cmd+f"),
+        Some(Some("pause or resume tiling".into()))
+    );
+    doc.set_shortcut("toggle-pause", None, None);
+    assert!(!doc.has_custom_shortcuts(), "{}", doc.source());
+}
+
+#[test]
 fn a_command_keeps_one_chord() {
     let mut doc = Doc::parse(
         "version = 1\n[shortcuts.bindings]\n\"alt+b\" = \"balance\"\n\"ctrl+alt+b\" = \"balance\"\n",

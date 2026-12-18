@@ -121,8 +121,17 @@ pub(crate) struct HotkeyPlan {
 struct Registration {
     key_code: u32,
     modifiers: u32,
-    action: WorkerAction,
+    action: HotkeyAction,
     description: String,
+}
+
+/// What a registered shortcut does when pressed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum HotkeyAction {
+    Worker(WorkerAction),
+    /// `toggle-pause`: the menu's Pause/Resume Tiling item, run on the main thread. The only
+    /// shortcut registered while tiling is paused ([`HotkeyPlan::standby`]).
+    TogglePause,
 }
 
 impl HotkeyPlan {
@@ -184,6 +193,22 @@ impl HotkeyPlan {
     /// The keyboard layout this plan was made for.
     pub(crate) const fn fingerprint(&self) -> &LayoutFingerprint {
         &self.layout_fingerprint
+    }
+
+    /// Only the `toggle-pause` shortcuts, on the chords this plan gave them: what stays
+    /// registered while tiling is paused. `None` when it has none.
+    pub(crate) fn standby(self) -> Option<Self> {
+        let registrations = self
+            .registrations
+            .into_iter()
+            .filter(|registration| registration.action == HotkeyAction::TogglePause)
+            .collect::<Vec<_>>();
+        (!registrations.is_empty()).then(|| Self {
+            registrations,
+            layout_fingerprint: self.layout_fingerprint,
+            // The whole table's, logged when tiling starts.
+            warnings: Vec::new(),
+        })
     }
 }
 
@@ -322,9 +347,10 @@ fn push_scratchpad(plan: &mut PlanBuilder<'_>) {
     }
 }
 
-/// The worker action a `[shortcuts]` command queues.
-fn worker_action(command: &Command) -> WorkerAction {
-    match command {
+/// What a `[shortcuts]` command does: the worker action it queues, but for `toggle-pause`.
+fn hotkey_action(command: &Command) -> HotkeyAction {
+    HotkeyAction::Worker(match command {
+        Command::TogglePause => return HotkeyAction::TogglePause,
         Command::Switch(workspace) => WorkerAction::SwitchWorkspace(*workspace),
         Command::Move(workspace) => WorkerAction::MoveFocused(*workspace),
         Command::MoveFollow(workspace) => WorkerAction::MoveFocusedFollow(*workspace),
@@ -360,7 +386,7 @@ fn worker_action(command: &Command) -> WorkerAction {
         Command::ResizeTo(axis, points) => WorkerAction::ResizeTo(*axis, *points),
         Command::Balance => WorkerAction::Balance,
         Command::Retile => WorkerAction::Retile,
-    }
+    })
 }
 
 /// The virtual key and Carbon modifiers `chord` is pressed as on the active keyboard layout: the
@@ -478,7 +504,7 @@ impl<'a> PlanBuilder<'a> {
         self.registrations.push(Registration {
             key_code: chord.0,
             modifiers: chord.1,
-            action: worker_action(command),
+            action: hotkey_action(command),
             description,
         });
     }
@@ -521,7 +547,7 @@ impl<'a> PlanBuilder<'a> {
             self.registrations.push(Registration {
                 key_code: chord.0,
                 modifiers,
-                action,
+                action: HotkeyAction::Worker(action),
                 description,
             });
             return;
@@ -741,20 +767,52 @@ mod tests {
         plan.registrations
             .iter()
             .find(|registration| registration.description == description)
-            .map(|registration| &registration.action)
+            .and_then(|registration| worker(&registration.action))
+    }
+
+    fn worker(action: &HotkeyAction) -> Option<&WorkerAction> {
+        match action {
+            HotkeyAction::Worker(action) => Some(action),
+            HotkeyAction::TogglePause => None,
+        }
     }
 
     #[test]
     fn pin_shortcut_runs_the_same_action_as_ctl_pin() {
-        assert_eq!(worker_action(&Command::Pin), WorkerAction::TogglePin);
+        assert_eq!(
+            hotkey_action(&Command::Pin),
+            HotkeyAction::Worker(WorkerAction::TogglePin)
+        );
     }
 
     #[test]
     fn last_used_window_shortcut_runs_the_same_action_as_ctl_focus_recent() {
         assert_eq!(
-            worker_action(&Command::FocusRecent),
-            WorkerAction::FocusRecent
+            hotkey_action(&Command::FocusRecent),
+            HotkeyAction::Worker(WorkerAction::FocusRecent)
         );
+    }
+
+    #[test]
+    fn toggle_pause_is_the_only_shortcut_kept_on_standby() {
+        let enabled = WorkspaceId::numbered().collect::<Vec<_>>();
+        let bound = shortcuts(true, r#""ctrl+alt+cmd+f" = "toggle-pause""#);
+        let plan = HotkeyPlan::from_layout(&enabled, &bound, &layout()).unwrap();
+        assert_eq!(
+            plan.registrations.len(),
+            38,
+            "the built-ins and toggle-pause"
+        );
+        let standby = plan.standby().unwrap();
+        assert_eq!(standby.registrations.len(), 1);
+        let toggle = &standby.registrations[0];
+        assert_eq!(toggle.action, HotkeyAction::TogglePause);
+        assert_eq!(toggle.key_code, 64);
+        assert_eq!(toggle.modifiers, CONTROL_KEY | OPTION_KEY | COMMAND_KEY);
+        assert_eq!(toggle.description, "pause or resume tiling");
+        // A table without it keeps nothing registered while paused.
+        let defaults = HotkeyPlan::from_layout(&enabled, &Shortcuts::default(), &layout());
+        assert!(defaults.unwrap().standby().is_none());
     }
 
     #[test]
@@ -810,13 +868,13 @@ mod tests {
         let scratchpad = |plan: &HotkeyPlan| {
             plan.registrations
                 .iter()
-                .filter(|registration| matches!(registration.action, WorkerAction::Scratchpad(_)))
-                .map(|registration| {
-                    (
+                .filter_map(|registration| match &registration.action {
+                    HotkeyAction::Worker(action @ WorkerAction::Scratchpad(_)) => Some((
                         registration.key_code,
                         registration.modifiers,
-                        registration.action.clone(),
-                    )
+                        action.clone(),
+                    )),
+                    _ => None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -857,7 +915,8 @@ mod tests {
             .registrations
             .iter()
             .find(|registration| {
-                registration.action == WorkerAction::MoveWorkspaceToDisplay(DisplayTarget::Next)
+                worker(&registration.action)
+                    == Some(&WorkerAction::MoveWorkspaceToDisplay(DisplayTarget::Next))
             })
             .unwrap();
         assert_eq!(move_ws.modifiers, OPTION_KEY | SHIFT_KEY);
@@ -870,7 +929,7 @@ mod tests {
         let float = plan
             .registrations
             .iter()
-            .filter(|registration| registration.action == WorkerAction::ToggleFloat)
+            .filter(|registration| worker(&registration.action) == Some(&WorkerAction::ToggleFloat))
             .collect::<Vec<_>>();
         assert_eq!(float.len(), 1);
         // Physical kVK_Space, so every keyboard layout can press it.
@@ -930,7 +989,7 @@ mod tests {
         let toggle_layout = plan
             .registrations
             .iter()
-            .find(|registration| registration.action == WorkerAction::ToggleLayout)
+            .find(|registration| worker(&registration.action) == Some(&WorkerAction::ToggleLayout))
             .unwrap();
         assert_eq!(toggle_layout.modifiers, OPTION_KEY | SHIFT_KEY);
     }
@@ -1016,7 +1075,10 @@ mod tests {
         let focus_left = registration("focus left");
         assert_eq!(focus_left.key_code, 4);
         assert_eq!(focus_left.modifiers, OPTION_KEY);
-        assert_eq!(focus_left.action, WorkerAction::Focus(Direction::Left));
+        assert_eq!(
+            focus_left.action,
+            HotkeyAction::Worker(WorkerAction::Focus(Direction::Left))
+        );
         assert_eq!(
             registration("switch workspace 1").key_code,
             0x12,
@@ -1046,7 +1108,7 @@ mod tests {
         let cycle = plan
             .registrations
             .iter()
-            .find(|registration| registration.action == WorkerAction::CycleFocus)
+            .find(|registration| worker(&registration.action) == Some(&WorkerAction::CycleFocus))
             .expect("cycle shortcut is planned from the dead key");
         assert_eq!(cycle.key_code, 0x0a);
         assert_eq!(cycle.modifiers, OPTION_KEY);
@@ -1110,7 +1172,7 @@ mod tests {
     fn registration<'a>(plan: &'a HotkeyPlan, action: &WorkerAction) -> Vec<&'a Registration> {
         plan.registrations
             .iter()
-            .filter(|registration| registration.action == *action)
+            .filter(|registration| worker(&registration.action) == Some(action))
             .collect()
     }
 

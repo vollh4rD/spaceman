@@ -238,6 +238,7 @@ option_click_keep_visible = true      # default: true; Option-click won't hide t
 "alt+j" = "layout"                    # replaces built-in Option+J (focus down)
 "alt+shift+b" = "balance"
 "ctrl+alt+w" = "resize width 1200"
+"ctrl+alt+cmd+p" = "toggle-pause"     # pause or resume tiling; works while paused
 "alt+h" = "none"                      # unbinds built-in Option+H
 ```
 
@@ -252,7 +253,9 @@ option_click_keep_visible = true      # default: true; Option-click won't hide t
   `move WORKSPACE [--follow]`, `move next|prev [--follow]`, `move-tab WORKSPACE [--follow]`,
   `back-and-forth`, `move-workspace [next|prev|DISPLAY]`, `focus left|down|up|right|next|prev|recent`,
   `move-direction left|down|up|right`, `layout`, `fullscreen`, `float`, `pin`, `resize shrink|grow`,
-  `resize width|height POINTS`, `balance`, and `retile` (see [Controls › CLI](controls.md#cli)).
+  `resize width|height POINTS`, `balance`, `retile` (see [Controls › CLI](controls.md#cli)), and
+  `toggle-pause`, which pauses tiling (restoring windows) or resumes it like the menu's `Pause
+  Tiling` / `Resume Tiling` and is the only binding still registered while tiling is paused.
   Bindings claim chords ahead of built-ins; with `defaults = false`, at least one command must be
   bound. Duplicate chords or unknown keys/commands are config errors; bindings for disabled
   workspaces or untypeable keys are skipped and logged in `agent.log`.

@@ -10,6 +10,7 @@
 //! | State         | Hotkeys                                                  | Leaves when                          |
 //! | ------------- | -------------------------------------------------------- | ------------------------------------ |
 //! | `Off`         | none: tiling is paused or has not started                | `start` registers them               |
+//! | `Standby`     | only `toggle-pause`'s, while tiling is paused            | `start` registers the rest, or a hold |
 //! | `Normal`      | registered and delivered                                 | Secure Input, a hold, or `stop`      |
 //! | `SecureInput` | registered, but macOS skips the chords without ⌃ or ⌘    | Secure Input ends                    |
 //! | `Held`        | unregistered while Settings records or the tour practices | the hold ends (recordings after 60 s) |
@@ -32,11 +33,11 @@ use self::{
 use crate::{
     WorkspaceId,
     app::WorkerAction,
-    hotkeys::{HotkeyPlan, HotkeyTable},
+    hotkeys::{HotkeyAction, HotkeyPlan, HotkeyTable},
     journal::JournalEvent,
     keyboard_layout::LayoutFingerprint,
     macos::{KeyEvent, secure_input::Holder},
-    shortcuts::{Modifiers, Shortcuts},
+    shortcuts::{Command, Modifiers, Shortcuts},
     window_overlay::{HoldChange, OverlayHold},
 };
 
@@ -77,6 +78,7 @@ pub(crate) trait InputPort {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputState {
     Off,
+    Standby,
     Normal,
     SecureInput,
     Held(HoldReason),
@@ -118,7 +120,7 @@ pub(crate) enum Upkeep {
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct Pressed {
     /// Run this for the user.
-    pub(crate) run: Option<WorkerAction>,
+    pub(crate) run: Option<HotkeyAction>,
     pub(crate) overlay: Option<HoldChange>,
 }
 
@@ -148,6 +150,9 @@ pub(crate) struct InputSupervisor<P: InputPort> {
     /// `[labs] window_overlay`, and whether its chord is held long enough to show it.
     overlay_lab: bool,
     overlay: OverlayHold,
+    /// Tiling is paused: whatever registers is only the `toggle-pause` shortcuts, so the chord
+    /// that paused tiling can resume it. Set by [`Self::stop`], cleared by [`Self::start`].
+    standby: bool,
 }
 
 impl<P: InputPort> InputSupervisor<P> {
@@ -171,6 +176,7 @@ impl<P: InputPort> InputSupervisor<P> {
             taps: TapReports::default(),
             overlay_lab,
             overlay: OverlayHold::new(),
+            standby: false,
         }
     }
 
@@ -178,6 +184,7 @@ impl<P: InputPort> InputSupervisor<P> {
         match &self.keys {
             Keys::Off => InputState::Off,
             Keys::Held { reason, .. } => InputState::Held(*reason),
+            Keys::Live(_) if self.standby => InputState::Standby,
             Keys::Live(_) if self.secure.active() && self.pauses_under_secure_input() => {
                 InputState::SecureInput
             }
@@ -198,9 +205,9 @@ impl<P: InputPort> InputSupervisor<P> {
         self.secure.ui_state()
     }
 
-    /// Whether the shortcuts are registered, or only held off.
+    /// Whether the shortcuts are registered, or only held off: not just `toggle-pause`'s.
     pub(crate) fn has_shortcuts(&self) -> bool {
-        self.state() != InputState::Off
+        !matches!(self.state(), InputState::Off | InputState::Standby)
     }
 
     #[cfg(test)]
@@ -218,21 +225,26 @@ impl<P: InputPort> InputSupervisor<P> {
         self.port.listen();
     }
 
-    /// Registers the shortcuts unless they are registered or held. Errs with the menu's status.
+    /// Registers the shortcuts unless they are registered or held, in place of the
+    /// `toggle-pause` ones kept while paused. Errs with the menu's status.
     pub(crate) fn start(&mut self) -> Result<(), String> {
         if self.has_shortcuts() {
+            // Registered, or held: a hold that began on standby ends by registering them all.
+            self.standby = false;
             return Ok(());
         }
         let plan = self.port.plan(&self.workspaces, &self.shortcuts);
         plan.and_then(|plan| self.register(plan, "registered"))
-            .map_err(|error| format!("Hotkeys unavailable: {error}"))
+            .map_err(|error| format!("Hotkeys unavailable: {error}"))?;
+        self.standby = false;
+        Ok(())
     }
 
-    /// Unregisters the shortcuts as tiling stops, ending any hold. A table saved during the hold
-    /// becomes the one the next start registers; returns whether there was one.
+    /// Unregisters the shortcuts as tiling stops, ending any hold, and stands by. A table saved
+    /// during the hold becomes the one the next start registers; returns whether there was one.
     pub(crate) fn stop(&mut self) -> bool {
         self.delivery.clear();
-        match std::mem::replace(&mut self.keys, Keys::Off) {
+        let adopted = match std::mem::replace(&mut self.keys, Keys::Off) {
             Keys::Held {
                 pending: Some(next),
                 ..
@@ -241,10 +253,23 @@ impl<P: InputPort> InputSupervisor<P> {
                 true
             }
             _ => false,
+        };
+        self.stand_by();
+        adopted
+    }
+
+    /// Tiling is paused: registers the `toggle-pause` shortcuts alone, so the chord that paused
+    /// tiling can resume it, until [`Self::start`] registers the rest.
+    pub(crate) fn stand_by(&mut self) {
+        self.standby = true;
+        // A hold registers them as it ends.
+        if !matches!(self.keys, Keys::Held { .. }) {
+            self.register_standby();
         }
     }
 
-    /// Carbon delivered hotkey `id`. `automatic`: tiling runs, so the shortcut does too.
+    /// Carbon delivered hotkey `id`. `automatic`: tiling runs, so the shortcut does too;
+    /// `toggle-pause` runs either way.
     pub(crate) fn hotkey(&mut self, now: Instant, id: u32, automatic: bool) -> Pressed {
         let overlay = self.interrupt_overlay(now);
         let Some((action, description)) = self.binding(id) else {
@@ -255,7 +280,7 @@ impl<P: InputPort> InputSupervisor<P> {
             return Pressed { run: None, overlay };
         };
         self.delivery.delivered(id, now);
-        let run = if automatic {
+        let run = if automatic || action == HotkeyAction::TogglePause {
             self.port.log(format!("hotkey: {description}"));
             Some(action)
         } else {
@@ -316,7 +341,11 @@ impl<P: InputPort> InputSupervisor<P> {
     /// registrations: register them again (once per [`HEAL_COOLDOWN`]) and run the missed press.
     pub(crate) fn heal(&mut self, now: Instant) -> Option<Healed> {
         let id = self.delivery.missed(now)?;
-        let (run, description) = self.binding(id)?;
+        // `toggle-pause` swaps the registration, so the key tap can report the press that did
+        // it to the next one, which never sees it delivered: it is not replayed.
+        let (HotkeyAction::Worker(run), description) = self.binding(id)? else {
+            return None;
+        };
         let cooling = self
             .last_heal
             .is_some_and(|healed| now.saturating_duration_since(healed) < HEAL_COOLDOWN);
@@ -412,19 +441,57 @@ impl<P: InputPort> InputSupervisor<P> {
         }
     }
 
-    fn binding(&self, id: u32) -> Option<(WorkerAction, String)> {
+    fn binding(&self, id: u32) -> Option<(HotkeyAction, String)> {
         let (action, description) = self.table()?.binding(id)?;
         Some((action.clone(), description.to_owned()))
     }
 
-    /// Whether any registered shortcut stops working while Secure Input is held.
+    /// Whether any registered shortcut stops working while Secure Input is held. On standby,
+    /// with tiling paused, none says so.
     fn pauses_under_secure_input(&self) -> bool {
-        self.table()
-            .is_some_and(HotkeyTable::pause_under_secure_input)
+        !self.standby
+            && self
+                .table()
+                .is_some_and(HotkeyTable::pause_under_secure_input)
     }
 
-    /// Replaces the registration with `plan`'s, or loses it.
+    /// Registers the `toggle-pause` shortcuts alone, in place of any registered. With tiling
+    /// paused, a failure costs only that chord: it is logged, never reported.
+    fn register_standby(&mut self) {
+        self.keys = Keys::Off;
+        self.delivery.clear();
+        let toggle = Some(Command::TogglePause);
+        let bound = self
+            .shortcuts
+            .bindings
+            .iter()
+            .any(|binding| binding.command == toggle);
+        if !bound {
+            // Nothing to plan, so the keyboard layout isn't read either.
+            return;
+        }
+        let planned = self.port.plan(&self.workspaces, &self.shortcuts);
+        let result = planned.and_then(|plan| match plan.standby() {
+            Some(plan) => self.register(plan, "paused; kept"),
+            // Tiling's start logs why.
+            None => {
+                Err("this keyboard layout can't type its chord, or another shortcut has it".into())
+            }
+        });
+        if let Err(error) = result {
+            self.port.log(format!(
+                "hotkeys: toggle-pause unavailable while paused: {error}"
+            ));
+        }
+    }
+
+    /// Replaces the registration with `plan`'s, or loses it. On standby, registers the
+    /// `toggle-pause` shortcuts again instead.
     fn reregister(&mut self, plan: HotkeyPlan) -> Upkeep {
+        if self.standby {
+            self.register_standby();
+            return Upkeep::Kept;
+        }
         match self.register(plan, "registered") {
             Ok(()) => Upkeep::Registered,
             Err(error) => {

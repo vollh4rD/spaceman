@@ -1,9 +1,9 @@
 # Controls
 
-Spaceman registers global hotkeys while automatic tiling is enabled and refreshes character keys
-after macOS input-source changes. If a layout change cannot build a replacement plan, existing
-registrations stay active; if re-registration fails after releasing old chords, Spaceman pauses and
-reports `Hotkeys unavailable`.
+Spaceman registers global hotkeys while automatic tiling is enabled (while paused, only a
+`toggle-pause` binding stays registered) and refreshes character keys after macOS input-source
+changes. If a layout change cannot build a replacement plan, existing registrations stay active; if
+re-registration fails after releasing old chords, Spaceman pauses and reports `Hotkeys unavailable`.
 
 | Keys | Action |
 | --- | --- |
@@ -15,6 +15,7 @@ reports `Hotkeys unavailable`.
 | `Option+Shift+Tab` | Move the focused workspace to the next display (left to right) |
 | Option-backtick / `+Shift` | Focus the next or previous window on the workspace (tiles, then floats, wrapping) |
 | *(unbound)* | **Last used window** (Settings › Shortcuts; bind `focus recent` in `[shortcuts.bindings]`) toggles between the two most recently focused windows on the current workspace |
+| *(unbound)* | **Pause or resume tiling** (Settings › Shortcuts; bind `toggle-pause` in `[shortcuts.bindings]`) does what the menu's `Pause Tiling` / `Resume Tiling` does, and is the one shortcut still registered while tiling is paused |
 | `Option+H/J/K/L` | Focus the nearest tile left/down/up/right, including across displays |
 | `Option+Shift+H/J/K/L` | Move or nest the focused tile in that direction |
 | `Option+/` | Toggle the active workspace layout's root horizontal/vertical axis |

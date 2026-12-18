@@ -198,6 +198,10 @@ impl MainThreadAgent {
         };
         let automatic =
             input.has_shortcuts() && !startup_tiling.prevents_startup() && !start_auto_paused;
+        if trusted && !input.has_shortcuts() {
+            // Paused at launch: a `toggle-pause` chord can still resume tiling.
+            input.stand_by();
+        }
         let mut worker = WorkerDispatch::new(init.commands);
 
         status_item::set_automatic(automatic);
@@ -937,6 +941,33 @@ mod tests {
         );
         agent.clear_update_failed_error();
         assert_eq!(agent.last_error, None);
+    }
+
+    #[test]
+    fn a_toggle_pause_press_runs_the_menus_toggle_and_waits_out_a_restore() {
+        use crate::hotkeys::HotkeyAction;
+        let (mut agent, _actions_tx, _results_tx, _commands_rx) = test_agent();
+        agent.automatic = true;
+        agent.run_hotkey(HotkeyAction::Worker(WorkerAction::Balance));
+        assert!(!agent.pending_inputs.is_empty());
+
+        // The press queues the menu's Pause Tiling, which pauses and restores every window.
+        agent.run_hotkey(HotkeyAction::TogglePause);
+        assert_eq!(
+            agent.actions.try_recv(),
+            Ok(Action::Ui(UiAction::ToggleAutomatic))
+        );
+        agent.run_hotkey(HotkeyAction::TogglePause);
+        agent.drain_actions();
+        assert!(!agent.automatic);
+        assert!(agent.pending_inputs.is_empty());
+        assert!(agent.worker.is_restoring_or_pending());
+
+        // Pressed again before the windows are back, it resumes nothing, as the menu doesn't.
+        agent.run_hotkey(HotkeyAction::TogglePause);
+        agent.drain_actions();
+        assert!(!agent.automatic);
+        assert!(agent.worker.is_restoring_or_pending());
     }
 
     #[test]
